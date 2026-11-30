@@ -2,8 +2,6 @@ import { getStore } from "@netlify/blobs";
 import { createHash } from "node:crypto";
 import { getSession } from "./auth.mjs";
 
-const store = getStore("dropzone-releases");
-
 const json = (statusCode, data) => ({
   statusCode,
   headers: {
@@ -16,18 +14,24 @@ const json = (statusCode, data) => ({
   body: JSON.stringify(data)
 });
 
-const sha = v => createHash("sha256").update(String(v)).digest("hex");
+const sha = v =>
+  createHash("sha256").update(String(v)).digest("hex");
+
 const getHeader = (event, name) =>
   event.headers?.[name.toLowerCase()] || event.headers?.[name] || "";
 
-const cleanText = (v, max = 180) => String(v ?? "").trim().slice(0, max);
+const cleanText = (v, max = 180) =>
+  String(v ?? "").trim().slice(0, max);
 
 const safeLink = value => {
   const s = cleanText(value, 1200);
   if (!s) return "";
+
   try {
     const u = new URL(s);
-    return ["http:", "https:"].includes(u.protocol) ? u.toString() : "";
+    return ["http:", "https:"].includes(u.protocol)
+      ? u.toString()
+      : "";
   } catch {
     return "";
   }
@@ -44,10 +48,12 @@ const safeId = value =>
     .slice(0, 90);
 
 const isExpired = r =>
-  !r?.expiresAt || Date.now() >= new Date(r.expiresAt).getTime();
+  !r?.expiresAt ||
+  Date.now() >= new Date(r.expiresAt).getTime();
 
 const publicRelease = r => {
   if (!r) return null;
+
   const { ownerId, ownerHash, ...safe } = r;
   return safe;
 };
@@ -57,32 +63,56 @@ async function requireUser(event) {
   return await getSession(token);
 }
 
-async function checkCreateRate(event) {
-  const ip = getHeader(event, "x-nf-client-connection-ip") || "unknown";
+async function checkCreateRate(event, store) {
+  const ip =
+    getHeader(event, "x-nf-client-connection-ip") || "unknown";
+
   if (ip === "unknown") return true;
 
   const key = `rate-${sha(ip).slice(0, 32)}`;
   const now = Date.now();
+
   const record = await store.get(key, { type: "json" });
 
   if (!record || now - record.startedAt > 3600000) {
-    await store.setJSON(key, { startedAt: now, count: 1 });
+    await store.setJSON(key, {
+      startedAt: now,
+      count: 1
+    });
+
     return true;
   }
 
   if (record.count >= 10) return false;
 
-  await store.setJSON(key, { ...record, count: record.count + 1 });
+  await store.setJSON(key, {
+    ...record,
+    count: record.count + 1
+  });
+
   return true;
 }
 
 export const handler = async event => {
   try {
-    if (event.httpMethod === "OPTIONS") return json(204, {});
+    if (event.httpMethod === "OPTIONS") {
+      return json(204, {});
+    }
 
-    const params = new URLSearchParams(event.queryStringParameters || {});
+    // Netlify Blobs se inicializa dentro de la ejecución.
+    const store = getStore("dropzone-releases");
+
+    const params = new URLSearchParams(
+      Object.entries(event.queryStringParameters || {})
+    );
+
+    // ==========================================
+    // GET: CONSULTAR LANZAMIENTOS
+    // ==========================================
 
     if (event.httpMethod === "GET") {
+
+      // LANZAMIENTOS PRIVADOS DEL USUARIO
       if (params.get("mine") === "1") {
         const user = await requireUser(event);
 
@@ -98,7 +128,10 @@ export const handler = async event => {
         for (const blob of blobs) {
           if (blob.key.startsWith("rate-")) continue;
 
-          const r = await store.get(blob.key, { type: "json" });
+          const r = await store.get(blob.key, {
+            type: "json"
+          });
+
           if (!r) continue;
 
           if (isExpired(r)) {
@@ -115,9 +148,12 @@ export const handler = async event => {
           new Date(b.updatedAt) - new Date(a.updatedAt)
         );
 
-        return json(200, { releases: mine });
+        return json(200, {
+          releases: mine
+        });
       }
 
+      // CONSULTAR LANZAMIENTO PÚBLICO
       const id = safeId(params.get("id"));
 
       if (!id) {
@@ -126,21 +162,32 @@ export const handler = async event => {
         });
       }
 
-      const release = await store.get(id, { type: "json" });
+      const release = await store.get(id, {
+        type: "json"
+      });
 
       if (!release) {
-        return json(404, { error: "Lanzamiento no encontrado." });
+        return json(404, {
+          error: "Lanzamiento no encontrado."
+        });
       }
 
       if (isExpired(release)) {
         await store.delete(id);
+
         return json(410, {
           error: "Esta promoción terminó y el enlace caducó."
         });
       }
 
-      return json(200, { release: publicRelease(release) });
+      return json(200, {
+        release: publicRelease(release)
+      });
     }
+
+    // ==========================================
+    // POST: CREAR O EDITAR LANZAMIENTOS
+    // ==========================================
 
     if (event.httpMethod === "POST") {
       const user = await requireUser(event);
@@ -152,6 +199,7 @@ export const handler = async event => {
       }
 
       let body;
+
       try {
         body = JSON.parse(event.body || "{}");
       } catch {
@@ -161,7 +209,9 @@ export const handler = async event => {
       }
 
       if (body.action !== "save" || !body.release) {
-        return json(400, { error: "Solicitud no válida." });
+        return json(400, {
+          error: "Solicitud no válida."
+        });
       }
 
       const input = body.release;
@@ -176,13 +226,20 @@ export const handler = async event => {
         });
       }
 
-      if (!Number.isInteger(promoDays) || promoDays < 3 || promoDays > 10) {
+      if (
+        !Number.isInteger(promoDays) ||
+        promoDays < 3 ||
+        promoDays > 10
+      ) {
         return json(400, {
           error: "La promoción debe durar entre 3 y 10 días."
         });
       }
 
-      if (typeof input.cover === "string" && input.cover.length > 4500000) {
+      if (
+        typeof input.cover === "string" &&
+        input.cover.length > 4500000
+      ) {
         return json(413, {
           error: "La portada pesa demasiado. Usa una imagen de menos de 3 MB."
         });
@@ -197,7 +254,9 @@ export const handler = async event => {
         });
       }
 
-      const old = await store.get(id, { type: "json" });
+      const old = await store.get(id, {
+        type: "json"
+      });
 
       if (old && old.ownerId !== user.userId) {
         return json(409, {
@@ -205,7 +264,10 @@ export const handler = async event => {
         });
       }
 
-      if (!old && !(await checkCreateRate(event))) {
+      if (
+        !old &&
+        !(await checkCreateRate(event, store))
+      ) {
         return json(429, {
           error: "Has creado varias promociones recientemente. Espera una hora para publicar otra."
         });
@@ -213,84 +275,178 @@ export const handler = async event => {
 
       if (old && isExpired(old)) {
         await store.delete(id);
+
         return json(410, {
           error: "Esta promoción ya terminó. Crea una nueva para volver a promocionarla."
         });
       }
 
       const now = new Date();
+
       let publishedAt = old?.publishedAt || now.toISOString();
+
       let expiresAt = old?.expiresAt ||
-        new Date(now.getTime() + promoDays * 86400000).toISOString();
+        new Date(
+          now.getTime() + promoDays * 86400000
+        ).toISOString();
 
       if (old && Number(old.promoDays) !== promoDays) {
         publishedAt = now.toISOString();
+
         expiresAt = new Date(
           now.getTime() + promoDays * 86400000
         ).toISOString();
       }
 
       const allowedTypes = [
-        "single", "ep", "album", "mixtape", "compilation", "reissue"
+        "single",
+        "ep",
+        "album",
+        "mixtape",
+        "compilation",
+        "reissue"
       ];
 
-      const themes = ["light", "dark", "red", "purple", "green", "blue"];
+      const themes = [
+        "light",
+        "dark",
+        "red",
+        "purple",
+        "green",
+        "blue"
+      ];
 
-      const linksIn = input.links && typeof input.links === "object"
-        ? input.links : {};
+      const linksIn =
+        input.links && typeof input.links === "object"
+          ? input.links
+          : {};
 
-      const socialsIn = input.socials && typeof input.socials === "object"
-        ? input.socials : {};
+      const socialsIn =
+        input.socials && typeof input.socials === "object"
+          ? input.socials
+          : {};
 
       const linkKeys = [
-        "spotify", "apple", "youtube", "youtubeMusic", "deezer",
-        "tidal", "amazon", "soundcloud", "bandcamp"
+        "spotify",
+        "apple",
+        "youtube",
+        "youtubeMusic",
+        "deezer",
+        "tidal",
+        "amazon",
+        "soundcloud",
+        "bandcamp"
       ];
 
       const socialKeys = [
-        "instagram", "tiktok", "youtube", "facebook", "x", "spotify"
+        "instagram",
+        "tiktok",
+        "youtube",
+        "facebook",
+        "x",
+        "spotify"
       ];
 
       const links = Object.fromEntries(
-        linkKeys.map(k => [k, safeLink(linksIn[k])]).filter(([, v]) => v)
+        linkKeys
+          .map(k => [k, safeLink(linksIn[k])])
+          .filter(([, v]) => v)
       );
 
       const socials = Object.fromEntries(
-        socialKeys.map(k => [k, safeLink(socialsIn[k])]).filter(([, v]) => v)
+        socialKeys
+          .map(k => [k, safeLink(socialsIn[k])])
+          .filter(([, v]) => v)
       );
+
+      // ==========================================
+      // DATOS DEL LANZAMIENTO
+      // ==========================================
 
       const release = {
         id,
         slug: id,
         title,
         artist,
+
         releaseType: allowedTypes.includes(input.releaseType)
-          ? input.releaseType : "single",
+          ? input.releaseType
+          : "single",
+
         date: cleanText(input.date, 20),
+
         description: cleanText(input.description, 1200),
-        theme: themes.includes(input.theme) ? input.theme : "dark",
+
+        theme: themes.includes(input.theme)
+          ? input.theme
+          : "dark",
+
         cover: input.cover || "",
-        flyerFormat: ["portrait", "story", "square"].includes(input.flyerFormat)
-          ? input.flyerFormat : "portrait",
+
+        flyerFormat: [
+          "portrait",
+          "story",
+          "square"
+        ].includes(input.flyerFormat)
+          ? input.flyerFormat
+          : "portrait",
+
         flyerSettings: {
-          height: Math.max(30, Math.min(52, Number(input.flyerSettings?.height) || 42)),
-          zoom: Math.max(100, Math.min(180, Number(input.flyerSettings?.zoom) || 100)),
-          x: Math.max(-50, Math.min(50, Number(input.flyerSettings?.x) || 0)),
-          y: Math.max(-50, Math.min(50, Number(input.flyerSettings?.y) || 0))
+          height: Math.max(
+            30,
+            Math.min(
+              52,
+              Number(input.flyerSettings?.height) || 42
+            )
+          ),
+
+          zoom: Math.max(
+            100,
+            Math.min(
+              180,
+              Number(input.flyerSettings?.zoom) || 100
+            )
+          ),
+
+          x: Math.max(
+            -50,
+            Math.min(
+              50,
+              Number(input.flyerSettings?.x) || 0
+            )
+          ),
+
+          y: Math.max(
+            -50,
+            Math.min(
+              50,
+              Number(input.flyerSettings?.y) || 0
+            )
+          )
         },
+
         links,
         socials,
         promoDays,
         publishedAt,
         expiresAt,
+
         createdAt: old?.createdAt || now.toISOString(),
         updatedAt: now.toISOString(),
+
         ownerId: user.userId
       };
 
       await store.setJSON(id, release);
-      return json(200, { release: publicRelease(release) });
+
+      return json(200, {
+        release: publicRelease(release)
+      });
     }
+
+    // ==========================================
+    // DELETE: ELIMINAR LANZAMIENTOS
+    // ==========================================
 
     if (event.httpMethod === "DELETE") {
       const user = await requireUser(event);
@@ -304,13 +460,19 @@ export const handler = async event => {
       const id = safeId(params.get("id"));
 
       if (!id) {
-        return json(400, { error: "Falta el identificador." });
+        return json(400, {
+          error: "Falta el identificador."
+        });
       }
 
-      const release = await store.get(id, { type: "json" });
+      const release = await store.get(id, {
+        type: "json"
+      });
 
       if (!release) {
-        return json(404, { error: "El lanzamiento ya no existe." });
+        return json(404, {
+          error: "El lanzamiento ya no existe."
+        });
       }
 
       if (release.ownerId !== user.userId) {
@@ -320,14 +482,22 @@ export const handler = async event => {
       }
 
       await store.delete(id);
-      return json(200, { ok: true });
+
+      return json(200, {
+        ok: true
+      });
     }
 
-    return json(405, { error: "Método no permitido." });
+    return json(405, {
+      error: "Método no permitido."
+    });
+
   } catch (error) {
     console.error("DROPZONE function error:", error);
+
     return json(500, {
       error: "Error interno del servidor. Inténtalo de nuevo."
     });
   }
 };
+      
